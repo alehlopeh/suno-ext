@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Suno Lyrics Editor",
+  "version": "1.0.0",
+  "description": "Replaces the Suno lyrics textarea with a code editor (CodeMirror 6) — multi-cursor, line numbers, syntax highlighting for lyric tags, hotkeys.",
+  "permissions": [],
+  "content_scripts": [
+    {
+      "matches": ["https://suno.com/*", "https://www.suno.com/*"],
+      "js": ["dist/content.js"],
+      "css": ["dist/styles.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
