@@ -5,6 +5,7 @@ const watch = process.argv.includes("--watch");
 
 mkdirSync("dist", { recursive: true });
 copyFileSync("src/styles.css", "dist/styles.css");
+copyFileSync("src/fetchInterceptor.js", "dist/fetchInterceptor.js");
 
 const config = {
   entryPoints: ["src/content.js"],

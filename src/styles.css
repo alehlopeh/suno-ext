@@ -35,3 +35,36 @@
 .suno-cm-wrapper .cm-searchMatch.cm-searchMatch-selected {
   background-color: rgba(250, 204, 21, 0.5);
 }
+
+/* Hide publish buttons */
+[aria-label="Publish clip"] {
+  display: none !important;
+}
+
+/* Track info badges */
+.suno-ext-track-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #a1a1aa;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  line-height: 1;
+  margin-top: 2px;
+  white-space: nowrap;
+}
+
+.suno-ext-plays {
+  color: #a1a1aa;
+  margin-left: 6px;
+}
+
+.suno-ext-date {
+  color: #71717a;
+  margin-right: 6px;
+}
+
+.suno-ext-sep {
+  color: #52525b;
+  margin: 0 1px;
+}

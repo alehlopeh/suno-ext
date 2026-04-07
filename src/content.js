@@ -1,7 +1,9 @@
 import { createEditor } from "./editor.js";
 import { saveDraft, saveVersion, loadDraft } from "./storage.js";
+import { initTrackInfo } from "./trackInfo.js";
 
 const EDITOR_ATTR = "data-suno-cm-injected";
+const INPUT_ATTR = "data-suno-ext-persisted";
 
 const activeViews = new Map(); // storageKey -> EditorView
 const versionTimers = {};
@@ -21,24 +23,32 @@ function getTextareaLabel(textarea) {
   return "";
 }
 
-/** Find all targetable textareas on the create page. */
-function findTargetTextareas() {
-  const textareas = document.querySelectorAll("textarea");
+/** Find all targetable textareas and inputs on the create page. */
+function findTargetInputs() {
   const results = [];
-  for (const ta of textareas) {
+
+  for (const ta of document.querySelectorAll("textarea")) {
     if (ta.hasAttribute(EDITOR_ATTR)) continue;
     const label = getTextareaLabel(ta);
     const ph = ta.placeholder.toLowerCase();
 
     if (label === "Lyrics" || ph.includes("lyrics")) {
-      results.push({ textarea: ta, storageKey: "lyrics" });
+      results.push({ element: ta, storageKey: "lyrics" });
     } else if (label === "Styles" || ph.includes("sound you want")) {
-      // Avoid duplicating if we already found a styles editor
       if (!results.some((r) => r.storageKey === "styles")) {
-        results.push({ textarea: ta, storageKey: "styles" });
+        results.push({ element: ta, storageKey: "styles" });
       }
     }
   }
+
+  for (const input of document.querySelectorAll("input")) {
+    if (input.hasAttribute(EDITOR_ATTR)) continue;
+    const ph = input.placeholder?.toLowerCase() || "";
+    if (ph.includes("exclude")) {
+      results.push({ element: input, storageKey: "exclude-styles" });
+    }
+  }
+
   return results;
 }
 
@@ -56,51 +66,6 @@ function setNativeValue(el, value) {
   el.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-// Simple localStorage sync for plain <input> fields (no CodeMirror)
-const SYNC_INPUT_ATTR = "data-suno-input-synced";
-const syncedInputs = new Set();
-
-function syncInput(input, storageKey) {
-  if (input.hasAttribute(SYNC_INPUT_ATTR)) return;
-  input.setAttribute(SYNC_INPUT_ATTR, "true");
-  syncedInputs.add(storageKey);
-
-  // Restore from localStorage
-  const saved = loadDraft(storageKey);
-  if (saved && !input.value) {
-    setNativeValue(input, saved);
-  }
-
-  // Save on input
-  input.addEventListener("input", () => {
-    saveDraft(storageKey, input.value);
-  });
-
-  // Poll for external changes (React setting value directly)
-  let lastSaved = input.value;
-  const poll = setInterval(() => {
-    if (!document.contains(input)) {
-      clearInterval(poll);
-      syncedInputs.delete(storageKey);
-      return;
-    }
-    if (input.value !== lastSaved) {
-      lastSaved = input.value;
-      saveDraft(storageKey, input.value);
-    }
-  }, 500);
-}
-
-function findAndSyncInputs() {
-  const inputs = document.querySelectorAll("input");
-  for (const input of inputs) {
-    if (input.hasAttribute(SYNC_INPUT_ATTR)) continue;
-    const ph = input.placeholder?.toLowerCase() || "";
-    if (ph.includes("exclude")) {
-      syncInput(input, "exclude-styles");
-    }
-  }
-}
 
 function scheduleSaveVersion(storageKey, text) {
   clearTimeout(versionTimers[storageKey]);
@@ -109,32 +74,37 @@ function scheduleSaveVersion(storageKey, text) {
   }, 3000);
 }
 
-function injectEditor(textarea, storageKey) {
-  if (textarea.hasAttribute(EDITOR_ATTR)) return;
-  textarea.setAttribute(EDITOR_ATTR, "true");
+function injectEditor(element, storageKey) {
+  if (element.hasAttribute(EDITOR_ATTR)) return;
+  element.setAttribute(EDITOR_ATTR, "true");
 
   const wrapper = document.createElement("div");
   wrapper.className = "suno-cm-wrapper";
 
-  textarea.style.position = "absolute";
-  textarea.style.opacity = "0";
-  textarea.style.pointerEvents = "none";
-  textarea.style.height = "0";
-  textarea.style.overflow = "hidden";
-  textarea.style.padding = "0";
-  textarea.style.margin = "0";
-  textarea.style.border = "none";
+  element.style.position = "absolute";
+  element.style.opacity = "0";
+  element.style.pointerEvents = "none";
+  element.style.height = "0";
+  element.style.overflow = "hidden";
+  element.style.padding = "0";
+  element.style.margin = "0";
+  element.style.border = "none";
 
-  textarea.parentElement.insertBefore(wrapper, textarea);
+  element.parentElement.insertBefore(wrapper, element);
 
-  const initialValue = textarea.value || loadDraft(storageKey);
+  // Remove maxLength so the browser doesn't silently truncate
+  element.removeAttribute("maxlength");
+
+  const initialValue = loadDraft(storageKey) || element.value;
 
   let syncing = false;
+  let lastPushedToElement = initialValue;
 
   const view = createEditor(wrapper, initialValue, (newValue) => {
     if (syncing) return;
     syncing = true;
-    setNativeValue(textarea, newValue);
+    lastPushedToElement = newValue;
+    setNativeValue(element, newValue);
     saveDraft(storageKey, newValue);
     scheduleSaveVersion(storageKey, newValue);
     syncing = false;
@@ -142,41 +112,43 @@ function injectEditor(textarea, storageKey) {
 
   activeViews.set(storageKey, view);
 
-  if (!textarea.value && initialValue) {
-    setNativeValue(textarea, initialValue);
+  if (initialValue) {
+    setNativeValue(element, initialValue);
   }
 
-  const textareaObserver = new MutationObserver(() => {
+  const attrObserver = new MutationObserver(() => {
     if (syncing) return;
-    const taValue = textarea.value;
+    const elValue = element.value;
     const cmValue = view.state.doc.toString();
-    if (taValue !== cmValue) {
+    if (elValue !== cmValue && elValue !== lastPushedToElement) {
       syncing = true;
+      lastPushedToElement = elValue;
       view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: taValue },
+        changes: { from: 0, to: view.state.doc.length, insert: elValue },
       });
       syncing = false;
     }
   });
-  textareaObserver.observe(textarea, {
+  attrObserver.observe(element, {
     attributes: true,
     attributeFilter: ["value"],
   });
 
   const pollInterval = setInterval(() => {
-    if (!document.contains(textarea)) {
+    if (!document.contains(element)) {
       clearInterval(pollInterval);
-      textareaObserver.disconnect();
+      attrObserver.disconnect();
       activeViews.delete(storageKey);
       return;
     }
     if (syncing) return;
-    const taValue = textarea.value;
+    const elValue = element.value;
     const cmValue = view.state.doc.toString();
-    if (taValue !== cmValue) {
+    if (elValue !== cmValue && elValue !== lastPushedToElement) {
       syncing = true;
+      lastPushedToElement = elValue;
       view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: taValue },
+        changes: { from: 0, to: view.state.doc.length, insert: elValue },
       });
       syncing = false;
     }
@@ -196,37 +168,139 @@ function expandAdvancedOptions() {
   }
 }
 
-function tryInject() {
-  const targets = findTargetTextareas();
-  for (const { textarea, storageKey } of targets) {
-    injectEditor(textarea, storageKey);
+let moreOptionsExpanded = false;
+function expandMoreOptions() {
+  if (moreOptionsExpanded) return;
+  const candidates = document.querySelectorAll('[role="button"]');
+  for (const btn of candidates) {
+    if (btn.textContent.includes("More Options") && btn.getAttribute("aria-expanded") !== "true") {
+      moreOptionsExpanded = true;
+      btn.click();
+      return;
+    }
   }
-  // Expand advanced options first, then sync inputs after DOM updates
+  // Already expanded
+  if (document.querySelector('[role="slider"][aria-label="Style Influence"]')) {
+    moreOptionsExpanded = true;
+  }
+}
+
+let maleClicked = false;
+/** Auto-click the "Male" voice button. */
+function clickMaleButton() {
+  if (maleClicked) return;
+  for (const btn of document.querySelectorAll("button")) {
+    const span = btn.querySelector("span");
+    if (span && span.textContent.trim() === "Male") {
+      maleClicked = true;
+      btn.click();
+      return;
+    }
+  }
+}
+
+/** Persist a plain input (no CodeMirror) — save on change, restore on load. */
+function persistInput(input, storageKey) {
+  if (input.hasAttribute(INPUT_ATTR)) return;
+  input.setAttribute(INPUT_ATTR, "true");
+
+  const saved = loadDraft(storageKey);
+  if (saved) {
+    setNativeValue(input, saved);
+  }
+
+  input.addEventListener("input", () => {
+    saveDraft(storageKey, input.value);
+  });
+
+  // Poll for external changes (React overwriting the value)
+  setInterval(() => {
+    const current = loadDraft(storageKey);
+    if (input.value && input.value !== current) {
+      saveDraft(storageKey, input.value);
+    }
+  }, 1000);
+}
+
+/** Find and persist the song title input. */
+function persistTitle() {
+  for (const input of document.querySelectorAll("input")) {
+    if (input.hasAttribute(INPUT_ATTR)) continue;
+    const ph = input.placeholder?.toLowerCase() || "";
+    // Suno title input has placeholder like "enter a title" or "title"
+    if (ph.includes("title")) {
+      persistInput(input, "title");
+      return;
+    }
+  }
+  // Also check by aria-label or nearby label
+  for (const input of document.querySelectorAll('input[aria-label*="itle" i]')) {
+    if (input.hasAttribute(INPUT_ATTR)) continue;
+    persistInput(input, "title");
+    return;
+  }
+}
+
+let styleInfluenceSet = false;
+function setStyleInfluence() {
+  if (styleInfluenceSet) return;
+  const slider = document.querySelector('[role="slider"][aria-label="Style Influence"]');
+  if (!slider) return;
+  if (Number(slider.getAttribute("aria-valuenow")) === 100) {
+    styleInfluenceSet = true;
+    return;
+  }
+  const rect = slider.getBoundingClientRect();
+  // Slider not yet laid out (still hidden / zero size)
+  if (rect.width === 0) return;
+  styleInfluenceSet = true;
+  const x = rect.left + rect.width; // 100% position
+  const y = rect.top + rect.height / 2;
+  const opts = { bubbles: true, clientX: x, clientY: y };
+  slider.dispatchEvent(new PointerEvent("pointerdown", opts));
+  slider.dispatchEvent(new PointerEvent("pointermove", opts));
+  slider.dispatchEvent(new PointerEvent("pointerup", opts));
+}
+
+function tryInject() {
   expandAdvancedOptions();
-  findAndSyncInputs();
+  expandMoreOptions();
+  clickMaleButton();
+  setStyleInfluence();
+  persistTitle();
+  const targets = findTargetInputs();
+  for (const { element, storageKey } of targets) {
+    injectEditor(element, storageKey);
+  }
 }
 
 window.addEventListener("beforeunload", (e) => {
   e.preventDefault();
 });
 
-tryInject();
-
-const observer = new MutationObserver(() => {
-  for (const [key, view] of activeViews) {
-    if (!document.contains(view.dom)) {
-      activeViews.delete(key);
-    }
-  }
-  // Always try — we need to catch editors, inputs (exclude styles), and advanced options
+// Wait for body to exist before DOM work
+function onBodyReady() {
   tryInject();
-});
+  initTrackInfo();
 
-observer.observe(document.body, {
-  childList: true,
-  subtree: true,
-});
+  const observer = new MutationObserver(() => {
+    for (const [key, view] of activeViews) {
+      if (!document.contains(view.dom)) {
+        activeViews.delete(key);
+      }
+    }
+    tryInject();
+  });
 
-setTimeout(tryInject, 1000);
-setTimeout(tryInject, 3000);
-setTimeout(tryInject, 5000);
+  observer.observe(document.body, { childList: true, subtree: true });
+
+  setTimeout(tryInject, 1000);
+  setTimeout(tryInject, 3000);
+  setTimeout(tryInject, 5000);
+}
+
+if (document.body) {
+  onBodyReady();
+} else {
+  document.addEventListener("DOMContentLoaded", onBodyReady);
+}
